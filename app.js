@@ -594,10 +594,13 @@ if (typeof document !== 'undefined') (function () {
   window.addEventListener('online', () => refresh(true));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  // One-tap setup link: https://.../finance-hub/#u=<encoded /exec url>&k=<key>
+  // One-tap setup link: https://.../finance-hub/#k=<key>   (the longer #u=<url>&k=<key> form still works)
+  // The backend address is not a secret on its own: every request still needs the key.
+  const DEFAULT_URL = 'https://script.google.com/macros/s/AKfycbzsBGPONrREFg1odZS4misRkC8AR98S0p_hOkwJrS7reOx6EFZacS3DUfQOIRBycUaY/exec';
   (function () {
     const h = location.hash.slice(1); if (!h) return;
-    const q = new URLSearchParams(h), u = q.get('u'), k = (q.get('k') || '').replace(/[^A-Za-z0-9]/g, '');
+    const q = new URLSearchParams(h), k = (q.get('k') || '').replace(/[^A-Za-z0-9]/g, '');
+    const u = q.get('u') || DEFAULT_URL;
     if (u && k && /^https:\/\/script\.google\.com\//.test(u)) {
       S.url = u; S.key = k; S.data = null;
       LSset('fh_url', u); LSset('fh_key', k);
