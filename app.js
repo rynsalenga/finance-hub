@@ -74,8 +74,8 @@ if (typeof document !== 'undefined') (function () {
   const nowLocal = () => { const d = new Date(Date.now() + 8 * 3600e3); return d.toISOString().slice(0, 10); }; // Manila date
 
   const S = {
-    url: LS('fh_url') || '', key: LS('fh_key') || '', role: LS('fh_role') || '',
-    tab: 'home', month: ymOf(nowLocal()), data: null, offline: false, loading: false,
+    url: LS('fh_url') || '', key: LS('fh_key') || '', role: ['Ryn', 'Paolo'].includes(LS('fh_role')) ? LS('fh_role') : '',
+    view: LS('fh_view') || '', tab: 'home', month: ymOf(nowLocal()), data: null, offline: false, loading: false,
     form: { type: 'expense', category: '', shared: false, date: nowLocal() }, open: null
   };
   try { S.data = JSON.parse(LS('fh_cache') || 'null'); } catch (e) {}
@@ -85,7 +85,13 @@ if (typeof document !== 'undefined') (function () {
   const $ = s => document.querySelector(s);
   const D = () => S.data || { transactions: [], bills: [], debts: [], payments: [], today: nowLocal() };
   const today = () => nowLocal();
-  const isOwner = () => S.role === 'owner';
+  const isOwner = () => true;                       // both people have full access
+  const me = () => S.role || 'Ryn';
+  const VIEWS = ['Ryn', 'Paolo', 'Together'];
+  const curView = () => (VIEWS.includes(S.view) ? S.view : (S.role || 'Together'));
+  const inView = r => curView() === 'Together' || r.person === curView();
+  const scoped = () => { const d = D(); return { today: d.today, all: d, transactions: d.transactions.filter(inView), bills: d.bills.filter(inView), debts: d.debts.filter(inView), payments: d.payments }; };
+  const switcher = () => `<div class="seg">${VIEWS.map(v => `<button data-act="view" data-v="${v}" class="${curView() === v ? 'on' : ''}">${v}</button>`).join('')}</div>`;
 
   function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
 
@@ -104,6 +110,7 @@ if (typeof document !== 'undefined') (function () {
       await flushOutbox();
       const j = await api('bootstrap');
       S.data = j.data; S.role = j.role; S.offline = false;
+      if (!VIEWS.includes(S.view)) S.view = j.role;
       LSset('fh_role', j.role); LSset('fh_cache', JSON.stringify(j.data));
     } catch (e) {
       if (e.server) { toast(e.message); if (e.message === 'Invalid key') logout(); } else S.offline = true;
@@ -131,7 +138,7 @@ if (typeof document !== 'undefined') (function () {
     catch (e) { toast(e.server ? e.message : 'No connection. Try again online.'); return false; }
   }
 
-  function logout() { ['fh_url', 'fh_key', 'fh_role', 'fh_cache'].forEach(k => { try { localStorage.removeItem(k); } catch (e) {} }); S.url = S.key = S.role = ''; S.data = null; render(); }
+  function logout() { ['fh_url', 'fh_key', 'fh_role', 'fh_cache', 'fh_view'].forEach(k => { try { localStorage.removeItem(k); } catch (e) {} }); S.url = S.key = S.role = ''; S.data = null; render(); }
 
   /* ---------- views ---------- */
   const ICON = {
@@ -144,17 +151,17 @@ if (typeof document !== 'undefined') (function () {
 
   function viewLogin() {
     return `<div class="login"><h1>Finance Hub</h1>
-      <p class="mute">Connect to your Google Sheet backend. You only do this once per device.</p>
+      <p class="mute">Easiest: open your personal setup link on this device and it connects by itself. Otherwise paste the details below.</p>
       <div class="card"><label for="lurl">Web app URL</label><input id="lurl" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" autocorrect="off">
       <label for="lkey">Access key</label><input id="lkey" type="password" autocomplete="off" placeholder="Owner or household key">
       <p></p><button data-act="login" style="width:100%">Connect</button></div></div>`;
   }
 
   function viewHome() {
-    const d = D(), s = summarize(d.transactions, d.debts, S.month);
+    const d = scoped(), s = summarize(d.transactions, d.all.debts, S.month);
     const cats = Object.entries(s.cats).sort((a, b) => b[1] - a[1]);
     const top = cats[0] ? cats[0][1] : 1;
-    const series = monthlySeries(d.transactions, d.debts, S.month, 6);
+    const series = monthlySeries(d.transactions, d.all.debts, S.month, 6);
     const mx = Math.max(1, ...series.map(x => Math.max(x.income, x.spending)));
     const bars = series.map((x, i) => {
       const w = 100, gap = 8, bw = 40, x0 = i * (w + gap) + 14;
@@ -163,9 +170,9 @@ if (typeof document !== 'undefined') (function () {
     }).join('');
     const up = d.bills.map(b => ({ b, n: nextBill(b, d.today || today()) })).filter(x => x.n && x.n.days <= 14).sort((a, b) => a.n.days - b.n.days);
     const recent = d.transactions.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || 0).slice(0, 6);
-    return `<div class="month"><button class="ghost small" data-act="mprev">‹</button><strong>${monthLabel(S.month)}</strong><button class="ghost small" data-act="mnext">›</button></div>
+    return `${switcher()}<div class="month"><button class="ghost small" data-act="mprev">‹</button><strong>${monthLabel(S.month)}</strong><button class="ghost small" data-act="mnext">›</button></div>
       <div class="grid2">
-        <div class="stat"><div class="mute">${isOwner() ? 'Income' : 'Shared income'}</div><div class="v pos">${peso(s.income)}</div></div>
+        <div class="stat"><div class="mute">Income</div><div class="v pos">${peso(s.income)}</div></div>
         <div class="stat"><div class="mute">Spending</div><div class="v">${peso(s.spending)}</div></div>
         ${isOwner() ? `<div class="stat"><div class="mute">Debt payments</div><div class="v">${peso(s.debtPaid)}</div></div>
         <div class="stat"><div class="mute">Left (cash basis)</div><div class="v ${s.left < 0 ? 'neg' : 'pos'}">${peso(s.left)}</div></div>` : ''}
@@ -180,7 +187,7 @@ if (typeof document !== 'undefined') (function () {
 
   function txRow(t) {
     const sign = t.type === 'income' ? '+' : '-';
-    return `<div class="item"><div class="grow"><div class="t">${esc(t.note || t.category)}</div><div class="mute">${esc(t.date)} · ${esc(t.category)}${t.account ? ' · ' + esc(t.account) : ''}${isTrue(t.shared) ? ' · shared' : ''}</div></div>
+    return `<div class="item"><div class="grow"><div class="t">${esc(t.note || t.category)}</div><div class="mute">${esc(t.date)} · ${esc(t.category)}${t.account ? ' · ' + esc(t.account) : ''}${curView() === 'Together' && t.person ? ' · ' + esc(t.person) : ''}</div></div>
       <strong class="${t.type === 'income' ? 'pos' : ''}">${sign}${peso(t.amount).replace('-', '')}</strong></div>`;
   }
 
@@ -194,49 +201,49 @@ if (typeof document !== 'undefined') (function () {
       <label for="f_note">Note</label><input id="f_note" placeholder="What was it for?" value="${esc(f.note || '')}">
       <div class="grid2"><div><label for="f_date">Date</label><input id="f_date" type="date" value="${esc(f.date)}"></div>
       <div><label for="f_account">${f.type === 'income' ? 'Received in' : 'Paid with'}</label><select id="f_account">${accounts.map(a => `<option ${f.account === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div></div>
-      ${isOwner() && f.type === 'expense' ? `<label class="check"><input type="checkbox" id="f_shared" ${f.shared ? 'checked' : ''}> Shared household expense (Paolo can see it)</label>` : ''}
+      <label>Whose is this?</label><div class="chips">${['Ryn', 'Paolo', 'Shared'].map(w => `<button class="chip ${(f.person || me()) === w ? 'on' : ''}" data-act="who" data-v="${w}">${w}</button>`).join('')}</div>
       <p></p><button data-act="saveTx" style="width:100%">Save</button></div>`;
   }
 
   function billRow(b, n, withActions) {
     const pill = n.status === 'overdue' ? `<span class="pill red">${-n.days}d overdue</span>` : n.status === 'today' ? '<span class="pill red">Due today</span>' : n.status === 'soon' ? `<span class="pill amber">in ${n.days}d</span>` : `<span class="pill gray">${n.due.slice(5)}</span>`;
-    return `<div class="item"><div class="grow"><div class="t">${esc(b.name)}</div><div class="mute">${peso(b.amount)} · ${esc(b.category)}${isTrue(b.shared) ? ' · shared' : ''}</div></div>${pill}
+    return `<div class="item"><div class="grow"><div class="t">${esc(b.name)}</div><div class="mute">${peso(b.amount)} · ${esc(b.category)}${curView() === 'Together' && b.person ? ' · ' + esc(b.person) : ''}</div></div>${pill}
       <button class="small" data-act="payBill" data-id="${esc(b.id)}" data-m="${n.month}">Paid</button>${withActions ? `<button class="small ghost" data-act="delBill" data-id="${esc(b.id)}" aria-label="Remove bill">✕</button>` : ''}</div>`;
   }
 
   function viewBills() {
-    const d = D(), t = d.today || today();
+    const d = scoped(), t = d.today || today();
     const list = d.bills.map(b => ({ b, n: nextBill(b, t) })).filter(x => x.n).sort((a, b) => a.n.due.localeCompare(b.n.due));
     const total = list.filter(x => x.n.month === ymOf(t)).reduce((s, x) => s + num(x.b.amount), 0);
-    return `<h1>Bills</h1><div class="card row between"><div><div class="mute">Still to pay this month</div><div class="big">${peso(total)}</div></div></div>
+    return `<h1>Bills</h1>${switcher()}<div class="card row between"><div><div class="mute">Still to pay this month</div><div class="big">${peso(total)}</div></div></div>
       <div class="card">${list.length ? list.map(x => billRow(x.b, x.n, true)).join('') : '<div class="empty">No bills yet. Add rent, electricity, water, tuition, subscriptions…</div>'}</div>
       <h2>Add a recurring bill</h2><div class="card">
       <label for="b_name">Name</label><input id="b_name" placeholder="e.g. Electricity">
       <div class="grid2"><div><label for="b_amount">Amount</label><input id="b_amount" type="number" inputmode="decimal" step="0.01"></div><div><label for="b_day">Due day of month</label><input id="b_day" type="number" min="1" max="31" value="1"></div></div>
       <label for="b_cat">Category</label><select id="b_cat">${EXPENSE_CATS.map(c => `<option>${esc(c)}</option>`).join('')}</select>
-      ${isOwner() ? '<label class="check"><input type="checkbox" id="b_shared"> Shared with Paolo</label>' : ''}
+      <label for="b_person">Whose bill?</label><select id="b_person">${['Ryn', 'Paolo', 'Shared'].map(w => `<option ${me() === w ? 'selected' : ''}>${w}</option>`).join('')}</select>
       <label class="check"><input type="checkbox" id="b_paid"> Already paid this month</label>
       <p></p><button data-act="addBill" style="width:100%">Add bill</button></div>`;
   }
 
   function viewDebts() {
-    if (!isOwner()) return '<h1>Debts</h1><div class="card empty">Debts are private to the owner.</div>';
-    const d = D();
+    const d = scoped();
     const rows = d.debts.map(x => ({ x, bal: debtBalance(x, d.payments) }));
     const total = rows.reduce((s, r) => s + Math.max(0, r.bal), 0);
-    return `<h1>Debts & cards</h1><div class="card"><div class="mute">Total owed</div><div class="big neg">${peso(total)}</div></div>
+    return `<h1>Debts & cards</h1>${switcher()}<div class="card"><div class="mute">Total owed</div><div class="big neg">${peso(total)}</div></div>
       ${rows.map(({ x, bal }) => {
         const pct = num(x.original) > 0 ? Math.min(100, Math.max(0, (1 - bal / num(x.original)) * 100)) : 0;
         const m = payoffMonths(bal, x.rate, num(x.minPayment));
         const eta = bal <= 0 ? 'Paid off 🎉' : m === null ? 'Set a monthly payment to see payoff' : m === Infinity ? 'Payment too low to cover interest' : `~${m} month${m === 1 ? '' : 's'} at ${peso(x.minPayment)}/mo`;
         const open = S.open && S.open.debtId === x.id;
-        return `<div class="card"><div class="row between"><div class="grow"><div class="t" style="font-weight:700">${esc(x.name)}</div><div class="mute">${esc(x.kind)} · due day ${esc(x.dueDay)}${num(x.rate) ? ' · ' + num(x.rate) + '% p.a.' : ''}</div></div><div style="text-align:right"><div class="big" style="font-size:20px">${peso(bal)}</div></div></div>
+        return `<div class="card"><div class="row between"><div class="grow"><div class="t" style="font-weight:700">${esc(x.name)}</div><div class="mute">${esc(x.kind)}${curView() === 'Together' && x.person ? ' · ' + esc(x.person) : ''} · due day ${esc(x.dueDay)}${num(x.rate) ? ' · ' + num(x.rate) + '% p.a.' : ''}</div></div><div style="text-align:right"><div class="big" style="font-size:20px">${peso(bal)}</div></div></div>
           <p></p><div class="bar ${x.kind === 'Credit Card' ? 'red' : ''}"><i style="width:${x.kind === 'Credit Card' ? Math.min(100, Math.max(0, bal / Math.max(1, num(x.original)) * 100)) : pct}%"></i></div>
           <div class="mute" style="margin-top:6px">${esc(eta)}</div>
           <div class="row" style="margin-top:10px"><button class="small" data-act="openPay" data-id="${esc(x.id)}" data-k="payment">Log payment</button>${x.kind === 'Credit Card' || x.kind === 'Loan' ? `<button class="small ghost" data-act="openPay" data-id="${esc(x.id)}" data-k="charge">Add charge</button>` : ''}</div>
           ${open ? `<div style="margin-top:10px"><label>${S.open.kind === 'charge' ? 'Charge' : 'Payment'} amount</label><input id="p_amount" type="number" inputmode="decimal" step="0.01"><label>Note (optional)</label><input id="p_note"><p></p><button data-act="savePay" style="width:100%">Save ${S.open.kind}</button></div>` : ''}</div>`;
       }).join('') || '<div class="card empty">No debts yet. Add your loans, tuition balance and credit cards below.</div>'}
       <h2>Add a debt</h2><div class="card"><label for="d_name">Name</label><input id="d_name" placeholder="e.g. BDO Credit Card">
+      <label for="d_person">Whose debt?</label><select id="d_person">${['Ryn', 'Paolo', 'Shared'].map(w => `<option ${me() === w ? 'selected' : ''}>${w}</option>`).join('')}</select>
       <label for="d_kind">Type</label><select id="d_kind">${DEBT_KINDS.map(k => `<option>${k}</option>`).join('')}</select>
       <div class="grid2"><div><label for="d_orig">Current balance</label><input id="d_orig" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_rate">Interest % per year</label><input id="d_rate" type="number" step="0.01" value="0"></div>
       <div><label for="d_min">Monthly payment</label><input id="d_min" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_day">Due day</label><input id="d_day" type="number" min="1" max="31" value="1"></div></div>
@@ -246,7 +253,7 @@ if (typeof document !== 'undefined') (function () {
 
   function viewMore() {
     return `<h1>Settings</h1><div class="card">
-      <div class="row between"><span>Signed in as</span><strong>${S.role === 'owner' ? 'Owner' : 'Household (shared only)'}</strong></div>
+      <div class="row between"><span>Signed in as</span><strong>${esc(me())}</strong></div>
       <div class="row between" style="margin-top:8px"><span>Queued offline entries</span><strong>${outbox.length}</strong></div>
       <p></p><button class="ghost" data-act="sync" style="width:100%">Sync now</button>
       <p></p><button class="ghost" data-act="csv" style="width:100%">Export transactions (CSV)</button>
@@ -272,7 +279,7 @@ if (typeof document !== 'undefined') (function () {
   function captureForm() {
     if (S.tab !== 'add') return;
     S.form.amount = val('f_amount'); S.form.note = val('f_note'); S.form.date = val('f_date') || today();
-    S.form.account = val('f_account'); if (document.getElementById('f_shared')) S.form.shared = chk('f_shared');
+    S.form.account = val('f_account');
   }
 
   document.addEventListener('click', async ev => {
@@ -291,13 +298,15 @@ if (typeof document !== 'undefined') (function () {
     if (a === 'mprev') { S.month = addMonths(S.month, -1); return render(); }
     if (a === 'mnext') { S.month = addMonths(S.month, 1); return render(); }
     if (a === 'type') { captureForm(); S.form.type = v; S.form.category = ''; return render(); }
+    if (a === 'view') { captureForm(); S.view = v; LSset('fh_view', v); return render(); }
+    if (a === 'who') { captureForm(); S.form.person = v; return render(); }
     if (a === 'cat') { captureForm(); S.form.category = v; return render(); }
     if (a === 'saveTx') {
       captureForm();
       const amount = num(S.form.amount);
       if (amount <= 0) return toast('Enter an amount');
-      const tx = { id: uid(), date: S.form.date || today(), type: isOwner() ? S.form.type : 'expense', category: S.form.category || 'Other', amount, account: S.form.account || 'Cash', note: (S.form.note || '').trim(), shared: !isOwner() || (S.form.type === 'expense' && S.form.shared) };
-      S.form = { type: S.form.type, category: '', shared: S.form.shared, date: today() };
+      const tx = { id: uid(), date: S.form.date || today(), type: S.form.type, category: S.form.category || 'Other', amount, account: S.form.account || 'Cash', note: (S.form.note || '').trim(), person: S.form.person || me() };
+      S.form = { type: S.form.type, category: '', person: S.form.person, date: today() };
       await queuedWrite('addTransaction', tx, () => { D().transactions.push(Object.assign({}, tx, { by: S.role })); if (!S.data) S.data = D(); });
       S.tab = 'home'; S.month = ymOf(tx.date); render(); return;
     }
@@ -305,12 +314,12 @@ if (typeof document !== 'undefined') (function () {
     if (a === 'delBill') { if (confirm('Remove this bill? Past payments stay in your history.')) await onlineWrite('deactivateBill', { id }, 'Bill removed'); return; }
     if (a === 'addBill') {
       const name = val('b_name').trim(); if (!name) return toast('Enter a bill name'); if (num(val('b_amount')) <= 0) return toast('Enter the amount');
-      const ok = await onlineWrite('addBill', { name, amount: val('b_amount'), dueDay: val('b_day'), category: val('b_cat'), shared: chk('b_shared'), paidThisMonth: chk('b_paid') }, 'Bill added');
+      const ok = await onlineWrite('addBill', { name, amount: val('b_amount'), dueDay: val('b_day'), category: val('b_cat'), person: val('b_person'), paidThisMonth: chk('b_paid') }, 'Bill added');
       if (ok) render(); return;
     }
     if (a === 'addDebt') {
       const name = val('d_name').trim(); if (!name) return toast('Enter a name'); if (num(val('d_orig')) <= 0) return toast('Enter the current balance');
-      await onlineWrite('addDebt', { name, kind: val('d_kind'), original: val('d_orig'), rate: val('d_rate'), minPayment: val('d_min'), dueDay: val('d_day') }, 'Debt added'); return;
+      await onlineWrite('addDebt', { name, kind: val('d_kind'), person: val('d_person'), original: val('d_orig'), rate: val('d_rate'), minPayment: val('d_min'), dueDay: val('d_day') }, 'Debt added'); return;
     }
     if (a === 'openPay') { S.open = { debtId: id, kind: el.dataset.k }; return render(); }
     if (a === 'savePay') {
@@ -320,7 +329,7 @@ if (typeof document !== 'undefined') (function () {
     if (a === 'sync') { await refresh(); toast(S.offline ? 'Still offline' : 'Synced'); return; }
     if (a === 'logout') { if (confirm('Disconnect this device? Your data stays in the Google Sheet.')) logout(); return; }
     if (a === 'csv') {
-      const rows = [['date', 'type', 'category', 'amount', 'account', 'note', 'shared']].concat(D().transactions.map(t => [t.date, t.type, t.category, t.amount, t.account, t.note, t.shared]));
+      const rows = [['date', 'type', 'category', 'amount', 'account', 'note', 'person']].concat(D().transactions.map(t => [t.date, t.type, t.category, t.amount, t.account, t.note, t.person]));
       const safe = c => { c = String(c == null ? '' : c); if (/^[=+\-@]/.test(c)) c = "'" + c; return '"' + c.replace(/"/g, '""') + '"'; };
       const blob = new Blob([rows.map(r => r.map(safe).join(',')).join('\n')], { type: 'text/csv' });
       const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'transactions.csv'; link.click(); return;
@@ -330,5 +339,16 @@ if (typeof document !== 'undefined') (function () {
   window.addEventListener('online', () => refresh(true));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // One-tap setup link: https://.../finance-hub/#u=<encoded /exec url>&k=<key>
+  (function () {
+    const h = location.hash.slice(1); if (!h) return;
+    const q = new URLSearchParams(h), u = q.get('u'), k = (q.get('k') || '').replace(/[^A-Za-z0-9]/g, '');
+    if (u && k && /^https:\/\/script\.google\.com\//.test(u)) {
+      S.url = u; S.key = k; S.data = null; S.role = ''; S.view = '';
+      LSset('fh_url', u); LSset('fh_key', k);
+      ['fh_cache', 'fh_role', 'fh_view'].forEach(x => { try { localStorage.removeItem(x); } catch (e) {} });
+    }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+  })();
   render(); if (S.url && S.key) refresh(true);
 })();
