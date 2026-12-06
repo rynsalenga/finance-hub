@@ -369,7 +369,7 @@ if (typeof document !== 'undefined') (function () {
         const m = payoffMonths(bal, x.rate, num(x.minPayment));
         const eta = bal <= 0 ? 'Paid off 🎉' : m === null ? 'Set a monthly payment to see payoff' : m === Infinity ? 'Payment too low to cover interest' : `~${m} month${m === 1 ? '' : 's'} at ${peso(x.minPayment)}/mo`;
         const open = S.open && S.open.debtId === x.id;
-        return `<div class="card"><div class="row between"><div class="grow"><div class="t" style="font-weight:700">${esc(x.name)}</div><div class="mute">${esc(x.kind)}${curView() === 'Together' && x.person ? ' · ' + esc(x.person) : ''} · due day ${esc(x.dueDay)}${num(x.rate) ? ' · ' + num(x.rate) + '% p.a.' : ''}</div></div><div style="text-align:right"><div class="big" style="font-size:20px">${peso(bal)}</div></div></div>
+        return `<div class="card"><div class="row between"><div class="grow"><div class="t" style="font-weight:700">${esc(x.name)}</div><div class="mute">${esc(x.kind)}${curView() === 'Together' && x.person ? ' · ' + esc(x.person) : ''} · ${x.dueDate ? 'due ' + esc(x.dueDate) : 'due day ' + esc(x.dueDay)}${num(x.rate) ? ' · ' + num(x.rate) + '% p.a.' : ''}</div></div><div style="text-align:right"><div class="big" style="font-size:20px">${peso(bal)}</div></div></div>
           <p></p><div class="bar ${x.kind === 'Credit Card' ? 'red' : ''}"><i style="width:${x.kind === 'Credit Card' ? Math.min(100, Math.max(0, bal / Math.max(1, num(x.original)) * 100)) : pct}%"></i></div>
           <div class="mute" style="margin-top:6px">${esc(eta)}</div>
           <div class="row" style="margin-top:10px"><button class="small" data-act="openPay" data-id="${esc(x.id)}" data-k="payment">Log payment</button>${x.kind === 'Credit Card' || x.kind === 'Loan' ? `<button class="small ghost" data-act="openPay" data-id="${esc(x.id)}" data-k="charge">Add charge</button>` : ''}</div>
@@ -379,7 +379,8 @@ if (typeof document !== 'undefined') (function () {
       <label for="d_person">Whose debt?</label><select id="d_person">${['Ryn', 'Paolo', 'Shared'].map(w => `<option ${me() === w ? 'selected' : ''}>${w}</option>`).join('')}</select>
       <label for="d_kind">Type</label><select id="d_kind">${DEBT_KINDS.map(k => `<option>${k}</option>`).join('')}</select>
       <div class="grid2"><div><label for="d_orig">Current balance</label><input id="d_orig" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_rate">Interest % per year</label><input id="d_rate" type="number" step="0.01" value="0"></div>
-      <div><label for="d_min">Monthly payment</label><input id="d_min" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_day">Due day</label><input id="d_day" type="number" min="1" max="31" value="1"></div></div>
+      <div><label for="d_min">Monthly payment</label><input id="d_min" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_day">Due day</label><input id="d_day" type="number" min="1" max="31" value="1"></div>
+      <div style="grid-column:1/-1"><label for="d_due">One-time due date (optional, e.g. tuition)</label><input id="d_due" type="date"></div></div>
       <p class="mute">For credit cards, put the card name in "Paid with" when logging spending and the balance updates automatically.</p>
       <button data-act="addDebt" style="width:100%">Add debt</button></div>`;
   }
@@ -482,6 +483,7 @@ if (typeof document !== 'undefined') (function () {
       <div class="row between" style="margin-top:8px"><span>Queued offline entries</span><strong>${outbox.length}</strong></div>
       <p></p><button class="ghost" data-act="switchme" style="width:100%">Switch person (Ryn / Paolo)</button>
       <p></p><button class="ghost" data-act="sync" style="width:100%">Sync now</button>
+      <p></p><button class="ghost" data-act="calsync" style="width:100%">Update due dates in Google Calendar</button>
       <p></p><button class="ghost" data-act="csv" style="width:100%">Export transactions (CSV)</button>
       <p></p><button class="danger" data-act="logout" style="width:100%">Disconnect this device</button></div>
       <p class="mute">Your data lives in your own Google Sheet. This app only talks to your private web-app URL with your access key.</p>`;
@@ -548,7 +550,7 @@ if (typeof document !== 'undefined') (function () {
     }
     if (a === 'addDebt') {
       const name = val('d_name').trim(); if (!name) return toast('Enter a name'); if (num(val('d_orig')) <= 0) return toast('Enter the current balance');
-      await onlineWrite('addDebt', { name, kind: val('d_kind'), person: val('d_person'), original: val('d_orig'), rate: val('d_rate'), minPayment: val('d_min'), dueDay: val('d_day') }, 'Debt added'); return;
+      await onlineWrite('addDebt', { name, kind: val('d_kind'), person: val('d_person'), original: val('d_orig'), rate: val('d_rate'), minPayment: val('d_min'), dueDay: val('d_day'), dueDate: val('d_due') }, 'Debt added'); return;
     }
     if (a === 'openPay') { S.open = { debtId: id, kind: el.dataset.k }; return render(); }
     if (a === 'savePay') {
@@ -577,6 +579,7 @@ if (typeof document !== 'undefined') (function () {
       const blob = new Blob([rows.map(r => r.map(safe).join(',')).join('\n')], { type: 'text/csv' });
       const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'journal.csv'; link.click(); return;
     }
+    if (a === 'calsync') { el.disabled = true; await onlineWrite('syncCalendar', {}, 'Calendar updated: Finance Hub Due Dates'); return; }
     if (a === 'sync') { await refresh(); toast(S.offline ? 'Still offline' : 'Synced'); return; }
     if (a === 'logout') { if (confirm('Disconnect this device? Your data stays in the Google Sheet.')) logout(); return; }
     if (a === 'csv') {

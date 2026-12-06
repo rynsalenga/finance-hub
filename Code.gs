@@ -15,7 +15,7 @@
 const TABS = {
   App_Transactions: ['id', 'date', 'type', 'category', 'amount', 'account', 'note', 'shared', 'by', 'voided', 'person'],
   App_Bills:        ['id', 'name', 'category', 'amount', 'dueDay', 'account', 'shared', 'active', 'lastPaid', 'person'],
-  App_Debts:        ['id', 'name', 'kind', 'original', 'rate', 'minPayment', 'dueDay', 'active', 'person'],
+  App_Debts:        ['id', 'name', 'kind', 'original', 'rate', 'minPayment', 'dueDay', 'active', 'person', 'dueDate'],
   App_Payments:     ['id', 'date', 'debtId', 'kind', 'amount', 'note', 'by', 'account', 'src'],
   App_Accounts:     ['id', 'name', 'type', 'person', 'opening', 'active']
 };
@@ -55,9 +55,10 @@ function rotateKeys() {
 
 function installTriggers() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'dailyReminders') ScriptApp.deleteTrigger(t);
+    if (['dailyReminders', 'syncCalendar'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('dailyReminders').timeBased().atHour(8).everyDays(1).inTimezone(TZ).create();
+  ScriptApp.newTrigger('syncCalendar').timeBased().atHour(7).everyDays(1).inTimezone(TZ).create();
 }
 
 function newKey_() {
@@ -187,7 +188,8 @@ const ACTIONS = {
       id: id_(), name: clean_(d.name), kind: clean_(d.kind) || 'Loan',
       original: positive_(d.original), rate: Math.max(0, Number(d.rate) || 0),
       minPayment: Math.max(0, Number(d.minPayment) || 0),
-      dueDay: Math.min(31, Math.max(1, parseInt(d.dueDay, 10) || 1)), active: true, person: person
+      dueDay: Math.min(31, Math.max(1, parseInt(d.dueDay, 10) || 1)), active: true, person: person,
+      dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(d.dueDate || '')) ? String(d.dueDate) : ''
     };
     if (!row.name) throw new Error('Name required');
     append_('App_Debts', row);
@@ -225,6 +227,18 @@ const ACTIONS = {
     return { id: d.id };
   },
 
+  // Give a debt one fixed due date (instead of repeating monthly), or clear it with an empty value.
+  setDebtDue: function (d, user) {
+    const r = findRow_('App_Debts', d.debtId); if (!r) throw new Error('Debt not found');
+    const v = String(d.dueDate || '');
+    if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('Date must look like 2027-03-01');
+    setCell_('App_Debts', r.row, 'dueDate', v);
+    if (v) setCell_('App_Debts', r.row, 'dueDay', parseInt(v.slice(8, 10), 10));
+    return { ok: true };
+  },
+
+  syncCalendar: function (d, user) { return syncCalendar(); },
+
   // Append-only: payments and charges are never edited or deleted.
   addPayment: function (d, user) {
     const debt = findRow_('App_Debts', d.debtId);
@@ -245,24 +259,98 @@ const ACTIONS = {
   }
 };
 
-/* ---------- daily reminders (email) ---------- */
+/* ---------- what is due (shared by the email reminders and the calendar) ---------- */
+const CAL_NAME = 'Finance Hub Due Dates';
+
+function addDays_(s, n) { return new Date(Date.parse(s + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10); }
+function debtBalance_(d, pays) {
+  let b = Number(d.original) || 0;
+  pays.forEach(function (p) { if (p.debtId === d.id) b += (p.kind === 'charge' ? 1 : -1) * (Number(p.amount) || 0); });
+  return Math.round(b * 100) / 100;
+}
+function monthsBetween_(from, to) {
+  const out = []; let y = +from.slice(0, 4), m = +from.slice(5, 7);
+  const ey = +to.slice(0, 4), em = +to.slice(5, 7);
+  while (y < ey || (y === ey && m <= em)) { out.push(y + '-' + ('0' + m).slice(-2)); m++; if (m > 12) { m = 1; y++; } }
+  return out;
+}
+
+// Every payment that is coming up in the next `days` days.
+//  Bills: this month if unpaid (overdue ones included), then following months.
+//  Debts: only future dates. Tuition and cards without a minimum show once; installment loans show as many
+//  times as payments remain. A payment logged this month removes this month's occurrence.
+function upcomingDues_(days) {
+  const now = today_(), end = addDays_(now, days), cur = now.slice(0, 7), months = monthsBetween_(now, end);
+  const out = [], pays = readTable_('App_Payments');
+  readTable_('App_Bills').filter(function (b) { return truthy_(b.active); }).forEach(function (b) {
+    months.forEach(function (m) {
+      if (String(b.lastPaid) >= m) return;
+      const date = dueDate_(m, b.dueDay);
+      if (date > end || (date < now && m !== cur)) return;
+      out.push({ key: 'B|' + b.id + '|' + date, date: date, kind: 'Bill', name: b.name, amount: Number(b.amount) || 0, person: personOf_(b) });
+    });
+  });
+  readTable_('App_Debts').filter(function (d) { return truthy_(d.active); }).forEach(function (d) {
+    const bal = debtBalance_(d, pays); if (bal <= 0) return;
+    const min = Number(d.minPayment) || 0;
+    const paidNow = pays.some(function (p) { return p.debtId === d.id && p.kind === 'payment' && String(p.date).slice(0, 7) === cur; });
+    const one = /^\d{4}-\d{2}-\d{2}$/.test(String(d.dueDate || '')) ? String(d.dueDate) : '';   // a single fixed due date (e.g. tuition)
+    if (one) {
+      if (one >= now && one <= end) out.push({ key: 'D|' + d.id + '|' + one, date: one, kind: 'Payment', name: d.name, amount: min > 0 ? Math.min(min, bal) : bal, person: personOf_(d) });
+      return;
+    }
+    const limit = (d.kind === 'Tuition' || min <= 0) ? 1 : Math.ceil(bal / min);
+    let n = 0;
+    months.forEach(function (m) {
+      if (n >= limit || (m === cur && paidNow)) return;
+      const date = dueDate_(m, d.dueDay);
+      if (date < now) return;
+      n++;
+      if (date > end) return;
+      out.push({ key: 'D|' + d.id + '|' + date, date: date, kind: d.kind === 'Credit Card' ? 'Card' : 'Payment', name: d.name, amount: min > 0 ? Math.min(min, bal) : bal, person: personOf_(d) });
+    });
+  });
+  out.sort(function (a, b) { return a.date.localeCompare(b.date); });
+  return out;
+}
+const money_ = function (n) { return 'P' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+const titleOf_ = function (d) { return d.kind + ' due: ' + d.name + ' ' + money_(d.amount); };
+
+/* ---------- daily email (due in the next 3 days, plus overdue bills) ---------- */
 function dailyReminders() {
   const now = today_();
-  const month = now.slice(0, 7);
-  const lines = [];
-  readTable_('App_Bills').filter(function (b) { return truthy_(b.active); }).forEach(function (b) {
-    if (String(b.lastPaid) >= month) return;
-    const due = dueDate_(month, b.dueDay);
-    const days = daysBetween_(now, due);
-    if (days <= 3) lines.push('[' + personOf_(b) + '] ' + (days < 0 ? 'OVERDUE ' : days === 0 ? 'DUE TODAY ' : 'Due in ' + days + 'd ') + '- ' + b.name + ' (' + b.amount + ') ' + due);
-  });
-  readTable_('App_Debts').filter(function (x) { return truthy_(x.active); }).forEach(function (x) {
-    const days = daysBetween_(now, dueDate_(month, x.dueDay));
-    if (days >= 0 && days <= 3 && Number(x.minPayment) > 0) lines.push('[' + personOf_(x) + '] Debt payment in ' + days + 'd - ' + x.name + ' (min ' + x.minPayment + ')');
+  const lines = upcomingDues_(3).map(function (d) {
+    const days = daysBetween_(now, d.date);
+    return '[' + d.person + '] ' + (days < 0 ? 'OVERDUE ' : days === 0 ? 'DUE TODAY ' : 'Due in ' + days + 'd ') + '- ' + d.name + ' (' + money_(d.amount) + ') ' + d.date;
   });
   if (!lines.length) return;
   const to = PropertiesService.getScriptProperties().getProperty('REMINDER_EMAIL') || Session.getEffectiveUser().getEmail();
-  MailApp.sendEmail(to, 'Finance Hub: ' + lines.length + ' due soon', lines.join('\n'));
+  MailApp.sendEmail(to, 'Finance Hub: ' + lines.length + ' due soon', lines.join('\n') + '\n\nOpen Finance Hub and tap Paid / Log payment after you pay, so the reminders stop.');
+}
+
+/* ---------- calendar: all-day events in their own calendar, kept in step with what is due ---------- */
+function syncCalendar() {
+  const cal = CalendarApp.getCalendarsByName(CAL_NAME)[0] || CalendarApp.createCalendar(CAL_NAME, { timeZone: TZ });
+  const now = today_();
+  const dues = upcomingDues_(75).filter(function (d) { return d.date >= now; });
+  const want = {}; dues.forEach(function (d) { want[d.key] = d; });
+  const from = Utilities.parseDate(now, TZ, 'yyyy-MM-dd'), to = Utilities.parseDate(addDays_(now, 100), TZ, 'yyyy-MM-dd');
+  const have = {};
+  cal.getEvents(from, to).forEach(function (ev) {
+    const m = /FH:(\S+)/.exec(ev.getDescription() || ''); if (!m) return;            // never touch events we did not create
+    const w = want[m[1]];
+    if (!w || have[m[1]]) { ev.deleteEvent(); return; }                              // paid, removed or duplicate
+    have[m[1]] = true;
+    if (ev.getTitle() !== titleOf_(w)) ev.setTitle(titleOf_(w));
+  });
+  let added = 0;
+  dues.forEach(function (d) {
+    if (have[d.key]) return;
+    const ev = cal.createAllDayEvent(titleOf_(d), Utilities.parseDate(d.date, TZ, 'yyyy-MM-dd'), { description: 'FH:' + d.key + '\nPerson: ' + d.person + '\nOpen Finance Hub and log the payment when done.' });
+    ev.removeAllReminders(); ev.addPopupReminder(900); ev.addEmailReminder(900);    // 9am the day before
+    added++;
+  });
+  return { calendar: CAL_NAME, events: dues.length, added: added };
 }
 
 /* ---------- helpers ---------- */

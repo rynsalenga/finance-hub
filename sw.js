@@ -1,5 +1,5 @@
 // Caches the app shell so the app opens offline. API calls are never cached.
-const CACHE = 'finance-hub-v4';
+const CACHE = 'finance-hub-v5';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-180.png'];
 
 self.addEventListener('install', e => {
