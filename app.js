@@ -61,7 +61,130 @@ function monthlySeries(tx, debts, endYm, n) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { summarize, debtBalance, payoffMonths, nextBill, monthlySeries, addMonths, dueDateOf, daysBetween, peso };
+
+/* ================= bookkeeping engine =================
+   Every entry becomes a balanced journal entry (debits = credits). Nothing extra is stored:
+   the journal is rebuilt from transactions, debts, payments and money accounts.
+   Account keys: A|name|person (asset), L|name|person (liability), I|category, X|category, E|name. */
+const OPEN = '0000-00-00';
+const KIND_OF = k => ({ A: 'Asset', L: 'Liability', I: 'Income', X: 'Expense', E: 'Equity' }[k[0]]);
+const nameOfKey = k => k.split('|')[1];
+const personOfKey = k => k.split('|')[2] || '';
+const r2 = n => Math.round(n * 100) / 100;
+
+function buildJournal(data) {
+  const accts = (data.accounts || []), debts = (data.debts || []), tx = (data.transactions || []), pays = (data.payments || []);
+  const entries = [];
+  const pick = (list, name, person) => list.find(a => a.name === name && a.person === person) || list.find(a => a.name === name) || null;
+  const assetKey = (name, person) => { const a = pick(accts, name, person); return a ? 'A|' + a.name + '|' + a.person : 'A|Unassigned|' + person; };
+  const add = (e) => { e.lines = e.lines.filter(l => l.dr || l.cr); if (e.lines.length) entries.push(e); };
+  const L = (k, dr, cr) => ({ k, dr: dr ? r2(dr) : 0, cr: cr ? r2(cr) : 0 });
+  const EQ = 'E|Opening balance equity';
+
+  accts.forEach(a => { const o = num(a.opening); if (!o) return;
+    add({ id: 'open-' + a.id, date: OPEN, person: a.person, kind: 'opening', memo: 'Opening balance: ' + a.name,
+      lines: [L('A|' + a.name + '|' + a.person, o > 0 ? o : 0, o < 0 ? -o : 0), L(EQ, o < 0 ? -o : 0, o > 0 ? o : 0)] }); });
+  debts.forEach(d => { const o = num(d.original); if (!o) return;
+    add({ id: 'open-' + d.id, date: OPEN, person: d.person, kind: 'opening', memo: 'Opening balance: ' + d.name,
+      lines: [L(EQ, o, 0), L('L|' + d.name + '|' + d.person, 0, o)] }); });
+
+  tx.forEach(t => {
+    const a = num(t.amount); if (!a || t.type === 'debt') return;       // debt payments come from the payments table
+    const person = t.person || 'Ryn';
+    if (t.type === 'income') {
+      add({ id: t.id, date: t.date, person, kind: 'income', memo: t.note || t.category, lines: [L(assetKey(t.account, person), a, 0), L('I|' + (t.category || 'Other'), 0, a)] });
+    } else {
+      const cards = debts.filter(d => d.kind === 'Credit Card' && d.name === t.account), card = cards.find(d => d.person === person) || cards[0];
+      const cr = card ? 'L|' + card.name + '|' + card.person : assetKey(t.account, person);
+      add({ id: t.id, date: t.date, person, kind: 'expense', memo: t.note || t.category, lines: [L('X|' + (t.category || 'Other'), a, 0), L(cr, 0, a)] });
+    }
+  });
+
+  pays.forEach(p => {
+    const d = debts.find(x => x.id === p.debtId); if (!d) return;
+    const a = num(p.amount); if (!a) return;
+    const dk = 'L|' + d.name + '|' + d.person;
+    if (p.kind === 'payment') {
+      add({ id: p.id, date: p.date, person: d.person, kind: 'debtpay', memo: 'Payment: ' + d.name, lines: [L(dk, a, 0), L(assetKey(p.account, d.person), 0, a)] });
+    } else if (p.src !== 'tx' && !/^Charge: /.test(p.note || '')) {       // charges made by an expense are already booked above
+      add({ id: p.id, date: p.date, person: d.person, kind: 'charge', memo: 'Charge: ' + d.name + (p.note ? ' (' + p.note + ')' : ''), lines: [L('X|Interest & fees', a, 0), L(dk, 0, a)] });
+    }
+  });
+  entries.sort((x, y) => String(x.date).localeCompare(String(y.date)));
+  return entries;
+}
+
+const inScope = (e, view) => view === 'Together' || e.person === view;
+
+// Balance of every account up to (and including) a date, in its natural direction.
+function balancesOf(entries, upTo) {
+  const m = {};
+  entries.forEach(e => { if (upTo && e.date > upTo) return; e.lines.forEach(l => { const o = m[l.k] || (m[l.k] = { dr: 0, cr: 0 }); o.dr += l.dr; o.cr += l.cr; }); });
+  const out = {};
+  Object.keys(m).forEach(k => { const debitNormal = 'AX'.includes(k[0]); out[k] = r2(debitNormal ? m[k].dr - m[k].cr : m[k].cr - m[k].dr); });
+  return out;
+}
+const monthEnd = ym => dueDateOf(ym, 31);
+const inMonth = (e, ym) => e.date !== OPEN && ymOf(e.date) === ym;
+
+function incomeStatement(entries, ym) {
+  const month = entries.filter(e => inMonth(e, ym));
+  const b = balancesOf(month);
+  const inc = [], exp = [];
+  Object.keys(b).forEach(k => { if (k[0] === 'I') inc.push([nameOfKey(k), b[k]]); if (k[0] === 'X') exp.push([nameOfKey(k), b[k]]); });
+  const sort = x => x.sort((p, q) => q[1] - p[1]);
+  const income = r2(inc.reduce((s, x) => s + x[1], 0)), expenses = r2(exp.reduce((s, x) => s + x[1], 0));
+  return { income: sort(inc), expenses: sort(exp), totalIncome: income, totalExpenses: expenses, net: r2(income - expenses) };
+}
+
+function balanceSheet(entries, asOf) {
+  const b = balancesOf(entries, asOf);
+  const pick = t => Object.keys(b).filter(k => k[0] === t).map(k => ({ key: k, name: nameOfKey(k), person: personOfKey(k), bal: b[k] })).sort((x, y) => y.bal - x.bal);
+  const assets = pick('A'), liabilities = pick('L');
+  const sum = l => r2(l.reduce((s, x) => s + x.bal, 0));
+  const openingEquity = r2(b['E|Opening balance equity'] || 0);
+  const earned = r2(Object.keys(b).reduce((s, k) => s + (k[0] === 'I' ? b[k] : k[0] === 'X' ? -b[k] : 0), 0));
+  const totalAssets = sum(assets), totalLiabilities = sum(liabilities), equity = r2(openingEquity + earned);
+  return { assets, liabilities, totalAssets, totalLiabilities, openingEquity, earned, equity, netWorth: r2(totalAssets - totalLiabilities), balanced: Math.abs(totalAssets - totalLiabilities - equity) < 0.005 };
+}
+
+function trialBalance(entries, asOf) {
+  const m = {};
+  entries.forEach(e => { if (asOf && e.date > asOf) return; e.lines.forEach(l => { const o = m[l.k] || (m[l.k] = { dr: 0, cr: 0 }); o.dr += l.dr; o.cr += l.cr; }); });
+  const order = 'ALEIX';
+  const rows = Object.keys(m).sort((x, y) => order.indexOf(x[0]) - order.indexOf(y[0]) || x.localeCompare(y)).map(k => {
+    const net = r2(m[k].dr - m[k].cr);
+    return { key: k, name: nameOfKey(k), type: KIND_OF(k), person: personOfKey(k), dr: net > 0 ? net : 0, cr: net < 0 ? -net : 0 };
+  });
+  const totalDr = r2(rows.reduce((s, x) => s + x.dr, 0)), totalCr = r2(rows.reduce((s, x) => s + x.cr, 0));
+  return { rows, totalDr, totalCr, balanced: Math.abs(totalDr - totalCr) < 0.005 };
+}
+
+// Cash flow for a month: money moving through the asset (cash/bank/e-wallet) accounts.
+function cashFlow(entries, ym) {
+  const prev = addMonths(ym, -1);
+  const assetNet = e => e.lines.reduce((s, l) => s + (l.k[0] === 'A' ? l.dr - l.cr : 0), 0);
+  const begin = r2(entries.filter(e => e.date <= monthEnd(prev)).reduce((s, e) => s + assetNet(e), 0));
+  let received = 0, spent = 0, debtPaid = 0;
+  entries.filter(e => inMonth(e, ym)).forEach(e => {
+    const n = assetNet(e); if (!n) return;
+    if (e.kind === 'income') received += n; else if (e.kind === 'expense') spent += -n; else if (e.kind === 'debtpay') debtPaid += -n;
+  });
+  received = r2(received); spent = r2(spent); debtPaid = r2(debtPaid);
+  return { begin, received, spent, debtPaid, change: r2(received - spent - debtPaid), end: r2(begin + received - spent - debtPaid) };
+}
+
+// Ledger for one account: lines with a running balance.
+function ledgerOf(entries, key) {
+  const debitNormal = 'AX'.includes(key[0]); let run = 0;
+  return entries.filter(e => e.lines.some(l => l.k === key)).map(e => {
+    const l = e.lines.filter(x => x.k === key).reduce((s, x) => ({ dr: s.dr + x.dr, cr: s.cr + x.cr }), { dr: 0, cr: 0 });
+    run = r2(run + (debitNormal ? l.dr - l.cr : l.cr - l.dr));
+    return { date: e.date, memo: e.memo, dr: l.dr, cr: l.cr, bal: run };
+  });
+}
+
+if (typeof module !== 'undefined') module.exports = { buildJournal, inScope, balancesOf, incomeStatement, balanceSheet, trialBalance, cashFlow, ledgerOf, summarize, debtBalance, payoffMonths, nextBill, monthlySeries, addMonths, dueDateOf, daysBetween, peso };
 
 /* ================= app ================= */
 if (typeof document !== 'undefined') (function () {
@@ -76,21 +199,22 @@ if (typeof document !== 'undefined') (function () {
   const S = {
     url: LS('fh_url') || '', key: LS('fh_key') || '', role: ['Ryn', 'Paolo'].includes(LS('fh_role')) ? LS('fh_role') : '',
     view: LS('fh_view') || '', tab: 'home', month: ymOf(nowLocal()), data: null, offline: false, loading: false,
-    form: { type: 'expense', category: '', shared: false, date: nowLocal() }, open: null
+    form: { type: 'expense', category: '', shared: false, date: nowLocal() }, open: null,
+    books: { sub: 'overview', rep: 'income', acct: '', edit: '' }
   };
   try { S.data = JSON.parse(LS('fh_cache') || 'null'); } catch (e) {}
   let outbox = []; try { outbox = JSON.parse(LS('fh_outbox') || '[]'); } catch (e) {}
   const saveOutbox = () => LSset('fh_outbox', JSON.stringify(outbox));
   const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
   const $ = s => document.querySelector(s);
-  const D = () => S.data || { transactions: [], bills: [], debts: [], payments: [], today: nowLocal() };
+  const D = () => S.data || { transactions: [], bills: [], debts: [], payments: [], accounts: [], today: nowLocal() };
   const today = () => nowLocal();
   const isOwner = () => true;                       // both people have full access
   const me = () => S.role || 'Ryn';
   const VIEWS = ['Ryn', 'Paolo', 'Together'];
   const curView = () => (VIEWS.includes(S.view) ? S.view : (S.role || 'Together'));
   const inView = r => curView() === 'Together' || r.person === curView();
-  const scoped = () => { const d = D(); return { today: d.today, all: d, transactions: d.transactions.filter(inView), bills: d.bills.filter(inView), debts: d.debts.filter(inView), payments: d.payments }; };
+  const scoped = () => { const d = D(); return { today: d.today, all: d, accounts: (d.accounts || []).filter(inView), transactions: d.transactions.filter(inView), bills: d.bills.filter(inView), debts: d.debts.filter(inView), payments: d.payments }; };
   const switcher = () => `<div class="seg">${VIEWS.map(v => `<button data-act="view" data-v="${v}" class="${curView() === v ? 'on' : ''}">${v}</button>`).join('')}</div>`;
 
   function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
@@ -146,6 +270,7 @@ if (typeof document !== 'undefined') (function () {
     add: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
     bills: '<svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
     debts: '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>',
+    books: '<svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z"/><path d="M5 17a3 3 0 013-3h11M9 8h6"/></svg>',
     more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>'
   };
 
@@ -199,7 +324,9 @@ if (typeof document !== 'undefined') (function () {
 
   function viewAdd() {
     const f = S.form, cats = f.type === 'income' ? INCOME_CATS : EXPENSE_CATS;
-    const accounts = ['Cash', 'GCash', 'Bank', ...D().debts.filter(x => x.kind === 'Credit Card').map(x => x.name)];
+    const who = f.person || me(), mine = (D().accounts || []).filter(a => a.person === who).map(a => a.name), others = (D().accounts || []).map(a => a.name);
+    const money = [...new Set(mine.length ? mine : others.length ? others : ['Cash', 'GCash', 'Bank'])];
+    const accounts = [...money, ...D().debts.filter(x => x.kind === 'Credit Card').map(x => x.name)];
     return `<h1>Add entry</h1><div class="card">
       <div class="seg">${isOwner() ? `<button data-act="type" data-v="expense" class="${f.type === 'expense' ? 'on' : ''}">Expense</button><button data-act="type" data-v="income" class="${f.type === 'income' ? 'on' : ''}">Income</button>` : '<button class="on">Shared expense</button>'}</div>
       <input id="f_amount" class="amount" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" value="${esc(f.amount || '')}" aria-label="Amount">
@@ -246,7 +373,7 @@ if (typeof document !== 'undefined') (function () {
           <p></p><div class="bar ${x.kind === 'Credit Card' ? 'red' : ''}"><i style="width:${x.kind === 'Credit Card' ? Math.min(100, Math.max(0, bal / Math.max(1, num(x.original)) * 100)) : pct}%"></i></div>
           <div class="mute" style="margin-top:6px">${esc(eta)}</div>
           <div class="row" style="margin-top:10px"><button class="small" data-act="openPay" data-id="${esc(x.id)}" data-k="payment">Log payment</button>${x.kind === 'Credit Card' || x.kind === 'Loan' ? `<button class="small ghost" data-act="openPay" data-id="${esc(x.id)}" data-k="charge">Add charge</button>` : ''}</div>
-          ${open ? `<div style="margin-top:10px"><label>${S.open.kind === 'charge' ? 'Charge' : 'Payment'} amount</label><input id="p_amount" type="number" inputmode="decimal" step="0.01"><label>Note (optional)</label><input id="p_note"><p></p><button data-act="savePay" style="width:100%">Save ${S.open.kind}</button></div>` : ''}</div>`;
+          ${open ? `<div style="margin-top:10px"><label>${S.open.kind === 'charge' ? 'Charge' : 'Payment'} amount</label><input id="p_amount" type="number" inputmode="decimal" step="0.01">${S.open.kind === 'payment' ? `<label for="p_account">Paid from</label><select id="p_account">${payFrom(x.person).map(a => `<option>${esc(a)}</option>`).join('')}</select>` : ''}<label>Note (optional)</label><input id="p_note"><p></p><button data-act="savePay" style="width:100%">Save ${S.open.kind}</button></div>` : ''}</div>`;
       }).join('') || '<div class="card empty">No debts yet. Add your loans, tuition balance and credit cards below.</div>'}
       <h2>Add a debt</h2><div class="card"><label for="d_name">Name</label><input id="d_name" placeholder="e.g. BDO Credit Card">
       <label for="d_person">Whose debt?</label><select id="d_person">${['Ryn', 'Paolo', 'Shared'].map(w => `<option ${me() === w ? 'selected' : ''}>${w}</option>`).join('')}</select>
@@ -255,6 +382,98 @@ if (typeof document !== 'undefined') (function () {
       <div><label for="d_min">Monthly payment</label><input id="d_min" type="number" inputmode="decimal" step="0.01"></div><div><label for="d_day">Due day</label><input id="d_day" type="number" min="1" max="31" value="1"></div></div>
       <p class="mute">For credit cards, put the card name in "Paid with" when logging spending and the balance updates automatically.</p>
       <button data-act="addDebt" style="width:100%">Add debt</button></div>`;
+  }
+
+
+  /* ---------- books (bookkeeping) ---------- */
+  const payFrom = person => { const l = (D().accounts || []).filter(a => a.person === person).map(a => a.name); const all = (D().accounts || []).map(a => a.name); return [...new Set(l.length ? l : all.length ? all : ['Cash', 'GCash', 'Bank'])]; };
+  const journal = () => buildJournal(D()).filter(e => inScope(e, curView()));
+  const lbl = k => esc(nameOfKey(k)) + (curView() === 'Together' && personOfKey(k) ? ' <span class="mute">· ' + esc(personOfKey(k)) + '</span>' : '');
+  const cell = n => `<td class="num">${n ? peso(n) : ''}</td>`;
+  const monthNav = () => `<div class="month"><button class="ghost small" data-act="mprev">‹</button><strong>${monthLabel(S.month)}</strong><button class="ghost small" data-act="mnext">›</button></div>`;
+  const BSUBS = [['overview', 'Overview'], ['accounts', 'Accounts'], ['journal', 'Journal'], ['reports', 'Reports']];
+
+  function viewBooks() {
+    const B = S.books, J = journal();
+    const subs = `<div class="seg">${BSUBS.map(([k, l]) => `<button data-act="bsub" data-v="${k}" class="${B.sub === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    const body = { overview: booksOverview, accounts: booksAccounts, journal: booksJournal, reports: booksReports }[B.sub](J);
+    return `<h1>Books</h1>${switcher()}${subs}${body}`;
+  }
+
+  function booksOverview(J) {
+    const bs = balanceSheet(J), is = incomeStatement(J, S.month), cf = cashFlow(J, S.month);
+    const unassigned = bs.assets.filter(a => a.name === 'Unassigned');
+    const noAccounts = !(D().accounts || []).length;
+    return `${noAccounts ? `<div class="card"><strong>Start your books</strong><p class="mute">Add your money accounts (cash, GCash, bank) with what is in them today. Debts and cards are added in the Debts tab. Then net worth and the reports fill in by themselves.</p><button data-act="bsub" data-v="accounts" style="width:100%">Set opening balances</button></div>` : ''}
+      <div class="card"><div class="mute">Net worth</div><div class="big ${bs.netWorth < 0 ? 'neg' : 'pos'}">${peso(bs.netWorth)}</div>
+        <div class="grid2" style="margin-top:10px"><div><div class="mute">Money you have</div><strong>${peso(bs.totalAssets)}</strong></div><div><div class="mute">Money you owe</div><strong class="neg">${peso(bs.totalLiabilities)}</strong></div></div></div>
+      ${unassigned.length ? `<div class="banner">Some entries use an account that is not in your books (${unassigned.map(a => peso(a.bal)).join(', ')} under "Unassigned"). Add that account under Accounts, or log with an existing one.</div>` : ''}
+      ${monthNav()}
+      <div class="grid2"><div class="stat"><div class="mute">Income</div><div class="v pos">${peso(is.totalIncome)}</div></div><div class="stat"><div class="mute">Expenses</div><div class="v">${peso(is.totalExpenses)}</div></div>
+        <div class="stat"><div class="mute">Profit / (loss)</div><div class="v ${is.net < 0 ? 'neg' : 'pos'}">${peso(is.net)}</div></div><div class="stat"><div class="mute">Cash at month end</div><div class="v">${peso(cf.end)}</div></div></div>
+      <p class="mute">${bs.balanced ? '✓ Books balance (assets = liabilities + equity).' : '⚠ Books do not balance. Something is off in the entries.'}</p>`;
+  }
+
+  function booksAccounts(J) {
+    const bs = balanceSheet(J), isScope = curView();
+    const accts = (D().accounts || []).filter(inView), debts = D().debts.filter(inView);
+    const bal = balancesOf(J);
+    const edit = id => S.books.edit === id ? `<div class="row" style="margin-top:8px"><input id="o_val" type="number" inputmode="decimal" step="0.01" placeholder="Opening balance" style="flex:1"><button class="small" data-act="saveOpen" data-id="${esc(id)}">Save</button></div>` : '';
+    const money = accts.map(a => `<div class="item" style="flex-wrap:wrap"><div class="grow"><div class="t">${esc(a.name)}</div><div class="mute">Opening ${peso(a.opening)}${isScope === 'Together' ? ' · ' + esc(a.person) : ''}</div></div><strong>${peso(bal['A|' + a.name + '|' + a.person] || 0)}</strong>
+      <button class="small ghost" data-act="editOpen" data-id="${esc(a.id)}" data-t="a">Opening</button><button class="small ghost" data-act="ledger" data-k="${esc('A|' + a.name + '|' + a.person)}">Ledger</button><button class="small ghost" data-act="delAcct" data-id="${esc(a.id)}" aria-label="Remove account">✕</button>
+      <div style="width:100%">${edit(a.id)}</div></div>`).join('');
+    const owe = debts.map(d => `<div class="item" style="flex-wrap:wrap"><div class="grow"><div class="t">${esc(d.name)}</div><div class="mute">${esc(d.kind)} · opening ${peso(d.original)}${isScope === 'Together' ? ' · ' + esc(d.person) : ''}</div></div><strong class="neg">${peso(bal['L|' + d.name + '|' + d.person] || 0)}</strong>
+      <button class="small ghost" data-act="editOpen" data-id="${esc(d.id)}" data-t="d">Opening</button><button class="small ghost" data-act="ledger" data-k="${esc('L|' + d.name + '|' + d.person)}">Ledger</button><div style="width:100%">${edit(d.id)}</div></div>`).join('');
+    const plAccts = k => Object.keys(bal).filter(x => x[0] === k).sort();
+    return `<h2>Money accounts (assets)</h2><div class="card">${money || '<div class="empty">No accounts yet. Add one below.</div>'}</div>
+      <h2>What you owe (liabilities)</h2><div class="card">${owe || '<div class="empty">No debts yet. Add loans and cards in the Debts tab.</div>'}</div>
+      <h2>Income &amp; expense accounts</h2><div class="card"><div class="mute">These are created automatically from your categories.</div><div class="chips">${plAccts('I').concat(plAccts('X')).map(k => `<button class="chip" data-act="ledger" data-k="${esc(k)}">${esc(KIND_OF(k).slice(0, 3))}: ${esc(nameOfKey(k))}</button>`).join('') || '<span class="mute">None yet</span>'}</div></div>
+      <h2>Add a money account</h2><div class="card"><label for="ac_name">Name</label><input id="ac_name" placeholder="e.g. GCash, BDO Savings, Cash on hand">
+      <label for="ac_person">Whose account?</label><select id="ac_person">${['Ryn', 'Paolo', 'Shared'].map(w => `<option ${me() === w ? 'selected' : ''}>${w}</option>`).join('')}</select>
+      <label for="ac_open">How much is in it today?</label><input id="ac_open" type="number" inputmode="decimal" step="0.01" placeholder="0.00">
+      <p class="mute">This is the opening balance. From here on every entry moves it up or down.</p><button data-act="addAcct" style="width:100%">Add account</button></div>`;
+  }
+
+  function booksJournal(J) {
+    const B = S.books, keys = Object.keys(balancesOf(J)).sort();
+    const sel = `<label for="l_acct">Ledger for account</label><select id="l_acct"><option value="">Choose an account…</option>${keys.map(k => `<option value="${esc(k)}" ${B.acct === k ? 'selected' : ''}>${esc(KIND_OF(k))}: ${esc(nameOfKey(k))}${personOfKey(k) ? ' (' + esc(personOfKey(k)) + ')' : ''}</option>`).join('')}</select>`;
+    let led = '';
+    if (B.acct && keys.includes(B.acct)) {
+      const rows = ledgerOf(J, B.acct);
+      led = `<h2>Ledger: ${esc(nameOfKey(B.acct))}</h2><div class="card scroll"><table class="tbl"><tr><th>Date</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr>${rows.map(r => `<tr><td>${r.date === OPEN ? 'Opening' : esc(r.date)}</td><td>${esc(r.memo)}</td>${cell(r.dr)}${cell(r.cr)}<td class="num"><strong>${peso(r.bal)}</strong></td></tr>`).join('')}</table></div>`;
+    }
+    const recent = J.slice().reverse().slice(0, 60);
+    return `<div class="card">${sel}</div>${led}<h2>Journal (latest first)</h2><div class="card scroll">${recent.length ? `<table class="tbl"><tr><th>Date</th><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr>${recent.map(e => `<tr class="jh"><td colspan="4"><strong>${e.date === OPEN ? 'Opening' : esc(e.date)}</strong> · ${esc(e.memo)}${curView() === 'Together' ? ' · ' + esc(e.person) : ''}</td></tr>${e.lines.map(l => `<tr><td></td><td class="${l.cr ? 'ind' : ''}">${lbl(l.k)}</td>${cell(l.dr)}${cell(l.cr)}</tr>`).join('')}`).join('')}</table>` : '<div class="empty">No entries yet</div>'}</div>`;
+  }
+
+  function booksReports(J) {
+    const B = S.books, asOf = monthEnd(S.month);
+    const tabs = [['income', 'Income'], ['balance', 'Balance sheet'], ['cash', 'Cash flow'], ['trial', 'Trial balance']];
+    const seg = `<div class="seg">${tabs.map(([k, l]) => `<button data-act="rep" data-v="${k}" class="${B.rep === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    let out = '';
+    const line = (n, v, cls) => `<tr><td>${n}</td><td class="num ${cls || ''}">${peso(v)}</td></tr>`;
+    const tot = (n, v) => `<tr class="tot"><td>${n}</td><td class="num">${peso(v)}</td></tr>`;
+    if (B.rep === 'income') {
+      const r = incomeStatement(J, S.month);
+      out = `<table class="tbl"><tr><th colspan="2">Income</th></tr>${r.income.map(([n, v]) => line(esc(n), v)).join('') || '<tr><td class="mute" colspan="2">None</td></tr>'}${tot('Total income', r.totalIncome)}
+        <tr><th colspan="2">Expenses</th></tr>${r.expenses.map(([n, v]) => line(esc(n), v)).join('') || '<tr><td class="mute" colspan="2">None</td></tr>'}${tot('Total expenses', r.totalExpenses)}${tot(r.net < 0 ? 'Net loss' : 'Net profit', r.net)}</table>`;
+    } else if (B.rep === 'balance') {
+      const r = balanceSheet(J, asOf);
+      out = `<div class="mute">As of ${esc(asOf)}</div><table class="tbl"><tr><th colspan="2">Assets</th></tr>${r.assets.map(a => line(lbl(a.key), a.bal)).join('') || '<tr><td class="mute" colspan="2">None</td></tr>'}${tot('Total assets', r.totalAssets)}
+        <tr><th colspan="2">Liabilities</th></tr>${r.liabilities.map(a => line(lbl(a.key), a.bal)).join('') || '<tr><td class="mute" colspan="2">None</td></tr>'}${tot('Total liabilities', r.totalLiabilities)}
+        <tr><th colspan="2">Equity</th></tr>${line('Opening balances', r.openingEquity)}${line('Profit since start', r.earned)}${tot('Total equity', r.equity)}${tot('Liabilities + equity', r.totalLiabilities + r.equity)}</table>
+        <p class="mute">${r.balanced ? '✓ Assets equal liabilities plus equity.' : '⚠ Out of balance.'}</p>`;
+    } else if (B.rep === 'cash') {
+      const r = cashFlow(J, S.month);
+      out = `<table class="tbl">${line('Cash at start of month', r.begin)}<tr><th colspan="2">Operating</th></tr>${line('Money received', r.received, 'pos')}${line('Money spent', -r.spent)}<tr><th colspan="2">Debts</th></tr>${line('Loan and card payments', -r.debtPaid)}${tot('Net change in cash', r.change)}${tot('Cash at end of month', r.end)}</table>
+        <p class="mute">Cash means your money accounts (cash, e-wallets, bank). Card spending counts as cash out when you pay the card.</p>`;
+    } else {
+      const r = trialBalance(J, asOf);
+      out = `<div class="mute">As of ${esc(asOf)}</div><table class="tbl"><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr>${r.rows.map(x => `<tr><td>${esc(x.type.slice(0, 3))}: ${lbl(x.key)}</td>${cell(x.dr)}${cell(x.cr)}</tr>`).join('')}<tr class="tot"><td>Total</td><td class="num">${peso(r.totalDr)}</td><td class="num">${peso(r.totalCr)}</td></tr></table>
+        <p class="mute">${r.balanced ? '✓ Debits equal credits.' : '⚠ Debits and credits differ.'}</p>`;
+    }
+    const csvBtn = `<p></p><button class="ghost" data-act="csvJournal" style="width:100%">Export journal (CSV)</button>`;
+    return `${seg}${monthNav()}<div class="card scroll">${out}</div>${csvBtn}`;
   }
 
   function viewMore() {
@@ -274,8 +493,8 @@ if (typeof document !== 'undefined') (function () {
     const root = $('#app');
     if (!S.url || !S.key) { root.innerHTML = viewLogin(); return; }
     if (!S.role) { root.innerHTML = viewWho(); return; }
-    const views = { home: viewHome, add: viewAdd, bills: viewBills, debts: viewDebts, more: viewMore };
-    const tabs = [['home', 'Home'], ['add', 'Add'], ['bills', 'Bills'], ...(isOwner() ? [['debts', 'Debts']] : []), ['more', 'More']];
+    const views = { home: viewHome, add: viewAdd, bills: viewBills, debts: viewDebts, books: viewBooks, more: viewMore };
+    const tabs = [['home', 'Home'], ['add', 'Add'], ['bills', 'Bills'], ...(isOwner() ? [['debts', 'Debts']] : []), ['books', 'Books'], ['more', 'More']];
     root.innerHTML = (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
       (S.loading && !S.data ? '<div class="empty">Loading…</div>' : views[S.tab]()) +
       `<nav><div class="in">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" class="${S.tab === k ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`).join('')}</div></nav>`;
@@ -334,7 +553,29 @@ if (typeof document !== 'undefined') (function () {
     if (a === 'openPay') { S.open = { debtId: id, kind: el.dataset.k }; return render(); }
     if (a === 'savePay') {
       if (num(val('p_amount')) <= 0) return toast('Enter an amount');
-      await onlineWrite('addPayment', { debtId: S.open.debtId, kind: S.open.kind, amount: val('p_amount'), note: val('p_note'), date: today() }, 'Saved'); return;
+      await onlineWrite('addPayment', { debtId: S.open.debtId, kind: S.open.kind, amount: val('p_amount'), note: val('p_note'), account: val('p_account'), date: today() }, 'Saved'); return;
+    }
+    if (a === 'bsub') { S.books.sub = v; S.books.edit = ''; render(); window.scrollTo(0, 0); return; }
+    if (a === 'rep') { S.books.rep = v; return render(); }
+    if (a === 'ledger') { S.books.acct = el.dataset.k; S.books.sub = 'journal'; render(); window.scrollTo(0, 0); return; }
+    if (a === 'editOpen') { S.books.edit = S.books.edit === id ? '' : id; S.books.editType = el.dataset.t; return render(); }
+    if (a === 'saveOpen') {
+      const o = val('o_val'); if (o === '' || !isFinite(Number(o))) return toast('Enter the opening balance');
+      const body = S.books.editType === 'd' ? { debtId: id, opening: o } : { accountId: id, opening: o };
+      S.books.edit = ''; await onlineWrite('setOpening', body, 'Opening balance updated'); return;
+    }
+    if (a === 'addAcct') {
+      const name = val('ac_name').trim(); if (!name) return toast('Enter an account name');
+      const o = val('ac_open'); if (o !== '' && !isFinite(Number(o))) return toast('Enter a number for the balance');
+      await onlineWrite('addAccount', { name, person: val('ac_person'), opening: o || 0 }, 'Account added'); return;
+    }
+    if (a === 'delAcct') { if (confirm('Remove this account from your books? Past entries that used it will show under Unassigned.')) await onlineWrite('deactivateAccount', { id }, 'Account removed'); return; }
+    if (a === 'csvJournal') {
+      const rows = [['date', 'person', 'description', 'account', 'debit', 'credit']];
+      journal().forEach(e => e.lines.forEach(l => rows.push([e.date === OPEN ? 'opening' : e.date, e.person, e.memo, KIND_OF(l.k) + ': ' + nameOfKey(l.k), l.dr || '', l.cr || ''])));
+      const safe = c => { c = String(c == null ? '' : c); if (/^[=+\-@]/.test(c)) c = "'" + c; return '"' + c.replace(/"/g, '""') + '"'; };
+      const blob = new Blob([rows.map(r => r.map(safe).join(',')).join('\n')], { type: 'text/csv' });
+      const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'journal.csv'; link.click(); return;
     }
     if (a === 'sync') { await refresh(); toast(S.offline ? 'Still offline' : 'Synced'); return; }
     if (a === 'logout') { if (confirm('Disconnect this device? Your data stays in the Google Sheet.')) logout(); return; }
@@ -346,6 +587,7 @@ if (typeof document !== 'undefined') (function () {
     }
   });
 
+  document.addEventListener('change', ev => { if (ev.target.id === 'l_acct') { S.books.acct = ev.target.value; render(); } });
   window.addEventListener('online', () => refresh(true));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

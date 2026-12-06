@@ -16,7 +16,8 @@ const TABS = {
   App_Transactions: ['id', 'date', 'type', 'category', 'amount', 'account', 'note', 'shared', 'by', 'voided', 'person'],
   App_Bills:        ['id', 'name', 'category', 'amount', 'dueDay', 'account', 'shared', 'active', 'lastPaid', 'person'],
   App_Debts:        ['id', 'name', 'kind', 'original', 'rate', 'minPayment', 'dueDay', 'active', 'person'],
-  App_Payments:     ['id', 'date', 'debtId', 'kind', 'amount', 'note', 'by']
+  App_Payments:     ['id', 'date', 'debtId', 'kind', 'amount', 'note', 'by', 'account', 'src'],
+  App_Accounts:     ['id', 'name', 'type', 'person', 'opening', 'active']
 };
 const DATE_COLS = { App_Transactions: [2], App_Payments: [2] };
 const PEOPLE = ['Ryn', 'Paolo', 'Shared'];
@@ -109,7 +110,8 @@ const ACTIONS = {
       transactions: readTable_('App_Transactions').filter(function (r) { return !truthy_(r.voided); }).map(withPerson),
       bills: readTable_('App_Bills').filter(function (r) { return truthy_(r.active); }).map(withPerson),
       debts: readTable_('App_Debts').filter(function (r) { return truthy_(r.active); }).map(withPerson),
-      payments: readTable_('App_Payments')
+      payments: readTable_('App_Payments'),
+      accounts: readTable_('App_Accounts').filter(function (r) { return truthy_(r.active); }).map(withPerson)
     };
   },
 
@@ -129,7 +131,7 @@ const ACTIONS = {
       const card = readTable_('App_Debts').filter(function (x) {
         return truthy_(x.active) && x.kind === 'Credit Card' && x.name === row.account;
       })[0];
-      if (card) append_('App_Payments', { id: id_(), date: row.date, debtId: card.id, kind: 'charge', amount: amount, note: 'Charge: ' + row.category, by: user });
+      if (card) append_('App_Payments', { id: id_(), date: row.date, debtId: card.id, kind: 'charge', amount: amount, note: 'Charge: ' + row.category, by: user, src: 'tx' });
     }
     return { id: row.id };
   },
@@ -192,6 +194,37 @@ const ACTIONS = {
     return { id: row.id };
   },
 
+  // Bookkeeping: money accounts (cash, GCash, bank...). Opening balance = what was in it when the books started.
+  addAccount: function (d, user) {
+    const name = clean_(d.name); if (!name) throw new Error('Name required');
+    const person = validPerson_(d.person, user);
+    const dup = readTable_('App_Accounts').filter(function (a) { return truthy_(a.active) && a.name === name && personOf_(a) === person; })[0];
+    if (dup) throw new Error('You already have an account called ' + name);
+    const opening = Math.round((Number(d.opening) || 0) * 100) / 100;
+    const row = { id: id_(), name: name, type: 'Asset', person: person, opening: opening, active: true };
+    append_('App_Accounts', row);
+    return { id: row.id };
+  },
+
+  setOpening: function (d, user) {
+    const opening = Math.round((Number(d.opening) || 0) * 100) / 100;
+    if (d.accountId) {
+      const r = findRow_('App_Accounts', d.accountId); if (!r) throw new Error('Account not found');
+      setCell_('App_Accounts', r.row, 'opening', opening);
+    } else {
+      const r = findRow_('App_Debts', d.debtId); if (!r) throw new Error('Debt not found');
+      if (opening < 0) throw new Error('Balance cannot be negative');
+      setCell_('App_Debts', r.row, 'original', opening);
+    }
+    return { ok: true };
+  },
+
+  deactivateAccount: function (d, user) {
+    const r = findRow_('App_Accounts', d.id); if (!r) throw new Error('Account not found');
+    setCell_('App_Accounts', r.row, 'active', false);
+    return { id: d.id };
+  },
+
   // Append-only: payments and charges are never edited or deleted.
   addPayment: function (d, user) {
     const debt = findRow_('App_Debts', d.debtId);
@@ -199,12 +232,13 @@ const ACTIONS = {
     const kind = d.kind === 'charge' ? 'charge' : 'payment';
     const amount = positive_(d.amount);
     const date = validDate_(d.date);
-    append_('App_Payments', { id: id_(), date: date, debtId: d.debtId, kind: kind, amount: amount, note: clean_(d.note), by: user });
+    const from = clean_(d.account);
+    append_('App_Payments', { id: id_(), date: date, debtId: d.debtId, kind: kind, amount: amount, note: clean_(d.note), by: user, account: kind === 'payment' ? from : '', src: '' });
     if (kind === 'payment') {
       const person = personOf_(debt.obj);
       append_('App_Transactions', {
         id: id_(), date: date, type: 'debt', category: 'Debt Payment', amount: amount,
-        account: '', note: 'Paid: ' + debt.obj.name, shared: person === 'Shared', by: user, voided: false, person: person
+        account: from, note: 'Paid: ' + debt.obj.name, shared: person === 'Shared', by: user, voided: false, person: person
       });
     }
     return { ok: true };
@@ -249,8 +283,14 @@ function dueDate_(month, day) {
 function daysBetween_(a, b) { return Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000); }
 
 function sheet_(name) {
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  if (!sh) throw new Error('Run setup() first: missing tab ' + name);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {                                   // tabs added in later versions are created on first use
+    if (!TABS[name]) throw new Error('Unknown tab ' + name);
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, TABS[name].length).setValues([TABS[name]]).setFontWeight('bold').setBackground('#e8f0fe');
+    sh.setFrozenRows(1);
+  }
   if (!ensured_[name]) {                      // add any new columns (e.g. person) to older tabs
     const head = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].filter(function (h) { return h !== ''; });
     TABS[name].forEach(function (h) {

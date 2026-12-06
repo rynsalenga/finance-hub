@@ -58,4 +58,12 @@ nav button.on{color:var(--teal)}
 .month button{padding:6px 12px}
 svg.chart{width:100%;height:auto;display:block}
 .login{margin-top:8vh}
+.scroll{overflow-x:auto}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);padding:8px 4px 4px;border-bottom:1px solid var(--line)}
+.tbl td{padding:7px 4px;border-bottom:1px solid #f0f3f2;vertical-align:top}
+.tbl .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tbl tr.tot td{font-weight:700;border-top:1px solid var(--ink);border-bottom:0}
+.tbl tr.jh td{background:#f5f7f6;padding:7px 6px}
+.tbl td.ind{padding-left:20px}
 @media (min-width:700px){ #app{padding-top:28px} }
