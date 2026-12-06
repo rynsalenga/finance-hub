@@ -275,13 +275,13 @@ if (typeof document !== 'undefined') (function () {
   };
 
   function viewWho() {
-    return `<div class="login"><h1>Who is using this device?</h1>
-      <p class="mute">I'll remember this on this device. You can switch later in More.</p>
+    return `<div class="login">${brandHero('Who is using this device?')}
+      <p class="mute" style="text-align:center">I'll remember this on this device. You can switch later in More.</p>
       <div class="grid2"><button data-act="iam" data-v="Ryn" style="padding:22px;font-size:18px">I'm Ryn</button><button data-act="iam" data-v="Paolo" style="padding:22px;font-size:18px">I'm Paolo</button></div></div>`;
   }
 
   function viewLogin() {
-    return `<div class="login"><h1>Finance Hub</h1>
+    return `<div class="login">${brandHero('Your private household books')}
       <p class="mute">Easiest: open the shared setup link on this device and it connects by itself. Otherwise paste the details below.</p>
       <div class="card"><label for="lurl">Web app URL</label><input id="lurl" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" autocorrect="off">
       <label for="lkey">Access key</label><input id="lkey" type="password" autocomplete="off" placeholder="Owner or household key">
@@ -301,7 +301,10 @@ if (typeof document !== 'undefined') (function () {
     }).join('');
     const up = d.bills.map(b => ({ b, n: nextBill(b, d.today || today()) })).filter(x => x.n && x.n.days <= 14).sort((a, b) => a.n.days - b.n.days);
     const recent = d.transactions.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)) || 0).slice(0, 6);
-    return `${switcher()}<div class="month"><button class="ghost small" data-act="mprev">‹</button><strong>${monthLabel(S.month)}</strong><button class="ghost small" data-act="mnext">›</button></div>
+    const bsH = balanceSheet(journal());
+    const hero = `<div class="hero"><div class="lbl">Net worth &middot; ${esc(curView())}</div><div class="amt">${peso(bsH.netWorth)}</div>
+      <div class="split"><div><span>You have</span><b>${peso(bsH.totalAssets)}</b></div><div><span>You owe</span><b>${peso(bsH.totalLiabilities)}</b></div></div></div>`;
+    return `${switcher()}${hero}<div class="month"><button class="ghost small" data-act="mprev">‹</button><strong>${monthLabel(S.month)}</strong><button class="ghost small" data-act="mnext">›</button></div>
       <div class="grid2">
         <div class="stat"><div class="mute">Income</div><div class="v pos">${peso(s.income)}</div></div>
         <div class="stat"><div class="mute">Spending</div><div class="v">${peso(s.spending)}</div></div>
@@ -491,15 +494,21 @@ if (typeof document !== 'undefined') (function () {
 
   function monthLabel(ym) { return new Date(ym + '-01T00:00:00Z').toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }); }
 
+  const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="rgba(255,255,255,.18)"/><path d="M8 22V13M14 22V9M20 22v-7M26 22V11" stroke="#fff" stroke-width="2.6" stroke-linecap="round" fill="none" transform="translate(-2 1)"/></svg>';
+  const header = () => `<header class="top"><div class="in"><div class="brand">${LOGO}<div><b>Finance Hub</b><small>Personal books &middot; Ryn &amp; Paolo</small></div></div>
+    <div class="who"><span class="dot ${S.offline ? 'off' : ''}" title="${S.offline ? 'Offline' : 'Synced'}"></span><span class="av">${esc((me() || '?')[0])}</span><span class="nm">${esc(me())}</span></div></div></header>`;
+  const brandHero = sub => `<div class="hero-login"><div class="logo">${LOGO}</div><h1>Finance Hub</h1><p>${sub}</p></div>`;
+
   function render() {
     const root = $('#app');
+    document.body.dataset.tab = (S.url && S.key && S.role) ? S.tab : 'login';
     if (!S.url || !S.key) { root.innerHTML = viewLogin(); return; }
     if (!S.role) { root.innerHTML = viewWho(); return; }
     const views = { home: viewHome, add: viewAdd, bills: viewBills, debts: viewDebts, books: viewBooks, more: viewMore };
     const tabs = [['home', 'Home'], ['add', 'Add'], ['bills', 'Bills'], ...(isOwner() ? [['debts', 'Debts']] : []), ['books', 'Books'], ['more', 'More']];
-    root.innerHTML = (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
-      (S.loading && !S.data ? '<div class="empty">Loading…</div>' : views[S.tab]()) +
-      `<nav><div class="in">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" class="${S.tab === k ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`).join('')}</div></nav>`;
+    root.innerHTML = header() + '<main>' + (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
+      (S.loading && !S.data ? '<div class="empty">Loading…</div>' : views[S.tab]()) + '</main>' +
+      `<nav><div class="in">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" data-t="${k}" class="${S.tab === k ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`).join('')}</div></nav>`;
   }
 
   /* ---------- events ---------- */
