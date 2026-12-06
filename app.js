@@ -97,14 +97,14 @@ if (typeof document !== 'undefined') (function () {
 
   /* ---------- api ---------- */
   async function api(action, data) {
-    const res = await fetch(S.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: S.key, action, data: data || {} }) });
+    const res = await fetch(S.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: S.key, user: S.role, action, data: data || {} }) });
     const j = await res.json();
     if (!j.ok) { const e = new Error(j.error || 'Request failed'); e.server = true; throw e; }
     return j;
   }
 
   async function refresh(silent) {
-    if (!S.url || !S.key) return;
+    if (!S.url || !S.key || !S.role) return;
     S.loading = true; if (!silent) render();
     try {
       await flushOutbox();
@@ -149,9 +149,15 @@ if (typeof document !== 'undefined') (function () {
     more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>'
   };
 
+  function viewWho() {
+    return `<div class="login"><h1>Who is using this device?</h1>
+      <p class="mute">I'll remember this on this device. You can switch later in More.</p>
+      <div class="grid2"><button data-act="iam" data-v="Ryn" style="padding:22px;font-size:18px">I'm Ryn</button><button data-act="iam" data-v="Paolo" style="padding:22px;font-size:18px">I'm Paolo</button></div></div>`;
+  }
+
   function viewLogin() {
     return `<div class="login"><h1>Finance Hub</h1>
-      <p class="mute">Easiest: open your personal setup link on this device and it connects by itself. Otherwise paste the details below.</p>
+      <p class="mute">Easiest: open the shared setup link on this device and it connects by itself. Otherwise paste the details below.</p>
       <div class="card"><label for="lurl">Web app URL</label><input id="lurl" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" autocorrect="off">
       <label for="lkey">Access key</label><input id="lkey" type="password" autocomplete="off" placeholder="Owner or household key">
       <p></p><button data-act="login" style="width:100%">Connect</button></div></div>`;
@@ -255,6 +261,7 @@ if (typeof document !== 'undefined') (function () {
     return `<h1>Settings</h1><div class="card">
       <div class="row between"><span>Signed in as</span><strong>${esc(me())}</strong></div>
       <div class="row between" style="margin-top:8px"><span>Queued offline entries</span><strong>${outbox.length}</strong></div>
+      <p></p><button class="ghost" data-act="switchme" style="width:100%">Switch person (Ryn / Paolo)</button>
       <p></p><button class="ghost" data-act="sync" style="width:100%">Sync now</button>
       <p></p><button class="ghost" data-act="csv" style="width:100%">Export transactions (CSV)</button>
       <p></p><button class="danger" data-act="logout" style="width:100%">Disconnect this device</button></div>
@@ -266,6 +273,7 @@ if (typeof document !== 'undefined') (function () {
   function render() {
     const root = $('#app');
     if (!S.url || !S.key) { root.innerHTML = viewLogin(); return; }
+    if (!S.role) { root.innerHTML = viewWho(); return; }
     const views = { home: viewHome, add: viewAdd, bills: viewBills, debts: viewDebts, more: viewMore };
     const tabs = [['home', 'Home'], ['add', 'Add'], ['bills', 'Bills'], ...(isOwner() ? [['debts', 'Debts']] : []), ['more', 'More']];
     root.innerHTML = (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
@@ -298,6 +306,8 @@ if (typeof document !== 'undefined') (function () {
     if (a === 'mprev') { S.month = addMonths(S.month, -1); return render(); }
     if (a === 'mnext') { S.month = addMonths(S.month, 1); return render(); }
     if (a === 'type') { captureForm(); S.form.type = v; S.form.category = ''; return render(); }
+    if (a === 'iam') { S.role = v; S.view = v; LSset('fh_role', v); LSset('fh_view', v); await refresh(); return; }
+    if (a === 'switchme') { S.role = ''; S.view = ''; try { localStorage.removeItem('fh_role'); localStorage.removeItem('fh_view'); } catch (e) {} return render(); }
     if (a === 'view') { captureForm(); S.view = v; LSset('fh_view', v); return render(); }
     if (a === 'who') { captureForm(); S.form.person = v; return render(); }
     if (a === 'cat') { captureForm(); S.form.category = v; return render(); }
@@ -344,11 +354,11 @@ if (typeof document !== 'undefined') (function () {
     const h = location.hash.slice(1); if (!h) return;
     const q = new URLSearchParams(h), u = q.get('u'), k = (q.get('k') || '').replace(/[^A-Za-z0-9]/g, '');
     if (u && k && /^https:\/\/script\.google\.com\//.test(u)) {
-      S.url = u; S.key = k; S.data = null; S.role = ''; S.view = '';
+      S.url = u; S.key = k; S.data = null;
       LSset('fh_url', u); LSset('fh_key', k);
-      ['fh_cache', 'fh_role', 'fh_view'].forEach(x => { try { localStorage.removeItem(x); } catch (e) {} });
+      try { localStorage.removeItem('fh_cache'); } catch (e) {}
     }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
   })();
-  render(); if (S.url && S.key) refresh(true);
+  render(); if (S.url && S.key && S.role) refresh(true);
 })();

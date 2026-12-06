@@ -2,9 +2,8 @@
  * Finance Hub - backend (Google Apps Script, bound to your Google Sheet)
  *
  * Two people share one app: Ryn and Paolo. Every entry has a "person": Ryn, Paolo or Shared.
- * Both keys can see everything (the app's Together view shows it all).
- *  OWNER_KEY      = Ryn
- *  HOUSEHOLD_KEY  = Paolo
+ * One shared key (OWNER_KEY) opens the app. The app asks "Ryn or Paolo?" on each device and sends
+ * that name along; both can see everything (the Together view shows it all).
  *
  * Setup once: run setup(), then showKeys(), then Deploy > New deployment > Web app
  * (Execute as: Me, Who has access: Anyone). To update later: Deploy > Manage deployments >
@@ -38,20 +37,18 @@ function setup() {
   });
   const p = PropertiesService.getScriptProperties();
   if (!p.getProperty('OWNER_KEY')) p.setProperty('OWNER_KEY', newKey_());
-  if (!p.getProperty('HOUSEHOLD_KEY')) p.setProperty('HOUSEHOLD_KEY', newKey_());
   Logger.log('Setup done. Run showKeys() next.');
 }
 
 function showKeys() {
   const p = PropertiesService.getScriptProperties();
-  Logger.log('Ryn key:   ' + p.getProperty('OWNER_KEY'));
-  Logger.log('Paolo key: ' + p.getProperty('HOUSEHOLD_KEY'));
+  Logger.log('Shared access key: ' + p.getProperty('OWNER_KEY'));
 }
 
 function rotateKeys() {
   const p = PropertiesService.getScriptProperties();
   p.setProperty('OWNER_KEY', newKey_());
-  p.setProperty('HOUSEHOLD_KEY', newKey_());
+  p.deleteProperty('HOUSEHOLD_KEY');
   showKeys();
 }
 
@@ -74,7 +71,7 @@ function doGet() {
 function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'Bad request' }); }
-  const user = userFor_(req.key);
+  const user = userFor_(req.key, req.user);
   if (!user) return json_({ ok: false, error: 'Invalid key' });
 
   const lock = LockService.getScriptLock();
@@ -90,12 +87,12 @@ function doPost(e) {
   }
 }
 
-function userFor_(key) {
+// One shared key. The device says who is using it; anything unexpected falls back to Ryn.
+function userFor_(key, claimed) {
   if (!key) return null;
   const p = PropertiesService.getScriptProperties();
-  if (key === p.getProperty('OWNER_KEY')) return 'Ryn';
-  if (key === p.getProperty('HOUSEHOLD_KEY')) return 'Paolo';
-  return null;
+  if (key !== p.getProperty('OWNER_KEY')) return null;
+  return (claimed === 'Ryn' || claimed === 'Paolo') ? claimed : 'Ryn';
 }
 
 function json_(o) {
