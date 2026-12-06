@@ -279,8 +279,11 @@ if (typeof document !== 'undefined') (function () {
     const el = ev.target.closest('[data-act]'); if (!el) return;
     const a = el.dataset.act, v = el.dataset.v, id = el.dataset.id;
     if (a === 'login') {
-      const url = val('lurl').trim(), key = val('lkey').trim();
-      if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url) && !/^https:\/\/script\.googleusercontent\.com\//.test(url)) return toast('That does not look like an Apps Script /exec URL');
+      // Forgiving paste: pull the /exec link out of whatever was pasted (spaces, quotes, backticks, extra text)
+      const rawUrl = val('lurl'), found = rawUrl.match(/https:\/\/script\.google\.com\/[^\s'"`<>]*?\/exec/);
+      const url = found ? found[0] : rawUrl.replace(/[`'"\s]/g, '');
+      const key = val('lkey').replace(/[`'"\s]/g, '');
+      if (!found && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast('Paste the link that starts with https://script.google.com/macros/s/ and ends with /exec');
       if (!key) return toast('Enter your access key');
       S.url = url; S.key = key; LSset('fh_url', url); LSset('fh_key', key); await refresh(); return;
     }
