@@ -312,11 +312,11 @@ if (typeof document !== 'undefined') (function () {
         <div class="stat"><div class="mute">Left (cash basis)</div><div class="v ${s.left < 0 ? 'neg' : 'pos'}">${peso(s.left)}</div></div>` : ''}
       </div>
       ${s.cardSpend ? `<p class="mute">Includes ${peso(s.cardSpend)} on credit cards, counted as cash out when you pay the card.</p>` : ''}
-      <h2>Upcoming bills</h2><div class="card">${up.length ? up.map(x => billRow(x.b, x.n, false)).join('') : '<div class="empty">Nothing due in the next 14 days</div>'}</div>
-      <h2>Where it went</h2><div class="card">${cats.length ? cats.map(([c, v]) => `<div style="margin-bottom:10px"><div class="row between"><span>${esc(c)}</span><strong>${peso(v)}</strong></div><div class="bar"><i style="width:${(v / top) * 100}%"></i></div></div>`).join('') : '<div class="empty">No spending logged this month</div>'}</div>
-      <h2>Last 6 months</h2><div class="card"><svg class="chart" viewBox="0 0 660 134" role="img" aria-label="Income and spending, last six months">${bars}</svg>
+      <div class="cols"><div class="card"><div class="ch">Upcoming bills <small>next 14 days</small></div>${up.length ? up.map(x => billRow(x.b, x.n, false)).join('') : '<div class="empty">Nothing due in the next 14 days</div>'}</div>
+      <div class="card"><div class="ch">Where it went <small>${monthLabel(S.month)}</small></div>${cats.length ? cats.map(([c, v]) => `<div style="margin-bottom:10px"><div class="row between"><span>${esc(c)}</span><strong>${peso(v)}</strong></div><div class="bar"><i style="width:${(v / top) * 100}%"></i></div></div>`).join('') : '<div class="empty">No spending logged this month</div>'}</div></div>
+      <div class="cols"><div class="card"><div class="ch">Income vs spending <small>last 6 months</small></div><svg class="chart" viewBox="0 0 660 134" role="img" aria-label="Income and spending, last six months">${bars}</svg>
       <div class="row mute" style="gap:14px"><span><i style="display:inline-block;width:10px;height:10px;background:#0f766e;border-radius:3px"></i> Income</span><span><i style="display:inline-block;width:10px;height:10px;background:#e0a458;border-radius:3px"></i> Spending</span></div></div>
-      <h2>Recent</h2><div class="card">${recent.length ? recent.map(txRow).join('') : '<div class="empty">No entries yet. Tap Add.</div>'}</div>`;
+      <div class="card"><div class="ch">Recent transactions</div>${recent.length ? recent.map(txRow).join('') : '<div class="empty">No entries yet. Tap Add.</div>'}</div></div>`;
   }
 
   function txRow(t) {
@@ -495,9 +495,25 @@ if (typeof document !== 'undefined') (function () {
   function monthLabel(ym) { return new Date(ym + '-01T00:00:00Z').toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }); }
 
   const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="rgba(255,255,255,.18)"/><path d="M8 22V13M14 22V9M20 22v-7M26 22V11" stroke="#fff" stroke-width="2.6" stroke-linecap="round" fill="none" transform="translate(-2 1)"/></svg>';
-  const header = () => `<header class="top"><div class="in"><div class="brand">${LOGO}<div><b>Finance Hub</b><small>Personal books &middot; Ryn &amp; Paolo</small></div></div>
-    <div class="who"><span class="dot ${S.offline ? 'off' : ''}" title="${S.offline ? 'Offline' : 'Synced'}"></span><span class="av">${esc((me() || '?')[0])}</span><span class="nm">${esc(me())}</span></div></div></header>`;
   const brandHero = sub => `<div class="hero-login"><div class="logo">${LOGO}</div><h1>Finance Hub</h1><p>${sub}</p></div>`;
+  ICON.report = '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>';
+  ICON.journal = '<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>';
+  ICON.acct = '<svg viewBox="0 0 24 24"><path d="M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18"/></svg>';
+  ICON.over = '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="11" width="8" height="10" rx="1.5"/><rect x="3" y="14" width="8" height="7" rx="1.5"/></svg>';
+  const TITLES = { home: 'Dashboard', add: 'New transaction', bills: 'Bills', debts: 'Debts & loans', books: 'Books', more: 'Settings' };
+
+  function sidebar(tabs) {
+    const item = (k, l, extra) => `<button data-act="tab" data-v="${k}" data-t="${k}" class="${S.tab === k && !extra ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`;
+    const sub = ([k, l]) => `<button class="sub ${S.tab === 'books' && S.books.sub === k ? 'on' : ''}" data-act="gobooks" data-v="${k}" data-t="books">${ICON[{ overview: 'over', accounts: 'acct', journal: 'journal', reports: 'report' }[k]]}<span>${l}</span></button>`;
+    return `<aside class="side"><div class="logo-row">${LOGO}<div><b>Finance Hub</b><small>Personal books</small></div></div>
+      <button class="newbtn" data-act="tab" data-v="add" data-t="add">+ New transaction</button>
+      <div class="grp">Overview</div>${item('home', 'Dashboard')}${item('bills', 'Bills')}${isOwner() ? item('debts', 'Debts & loans') : ''}
+      <div class="grp">Bookkeeping</div>${BSUBS.map(sub).join('')}
+      <div class="grp">Account</div>${item('more', 'Settings')}
+      <div class="me"><span class="av">${esc((me() || '?')[0])}</span><div><b>${esc(me())}</b><small><i class="dot ${S.offline ? 'off' : ''}"></i>${S.offline ? 'Offline' : 'Synced'}</small></div></div></aside>`;
+  }
+  const topbar = () => `<header class="top"><div class="mbrand">${LOGO}<b>Finance Hub</b></div><h2 class="ptitle">${TITLES[S.tab]}${S.tab === 'books' ? ' <span>/ ' + (BSUBS.find(x => x[0] === S.books.sub) || [])[1] + '</span>' : ''}</h2>
+    <div class="tools"><button class="small" data-act="sync" title="Sync now">&#8635; Sync</button><button class="small newtop" data-act="tab" data-v="add" data-t="add">+ New</button><span class="av">${esc((me() || '?')[0])}</span></div></header>`;
 
   function render() {
     const root = $('#app');
@@ -506,9 +522,9 @@ if (typeof document !== 'undefined') (function () {
     if (!S.role) { root.innerHTML = viewWho(); return; }
     const views = { home: viewHome, add: viewAdd, bills: viewBills, debts: viewDebts, books: viewBooks, more: viewMore };
     const tabs = [['home', 'Home'], ['add', 'Add'], ['bills', 'Bills'], ...(isOwner() ? [['debts', 'Debts']] : []), ['books', 'Books'], ['more', 'More']];
-    root.innerHTML = header() + '<main>' + (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
-      (S.loading && !S.data ? '<div class="empty">Loading…</div>' : views[S.tab]()) + '</main>' +
-      `<nav><div class="in">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" data-t="${k}" class="${S.tab === k ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`).join('')}</div></nav>`;
+    root.innerHTML = `<div class="shell">${sidebar(tabs)}<div class="content">${topbar()}<main>` + (S.offline ? '<div class="banner">Offline. Showing saved data.' + (outbox.length ? ` ${outbox.length} entr${outbox.length === 1 ? 'y' : 'ies'} waiting to sync.` : '') + '</div>' : '') +
+      (S.loading && !S.data ? '<div class="empty">Loading…</div>' : views[S.tab]()) + '</main></div></div>' +
+      `<nav class="bot"><div class="in">${tabs.map(([k, l]) => `<button data-act="tab" data-v="${k}" data-t="${k}" class="${S.tab === k ? 'on' : ''}">${ICON[k]}<span>${l}</span></button>`).join('')}</div></nav>`;
   }
 
   /* ---------- events ---------- */
@@ -566,6 +582,7 @@ if (typeof document !== 'undefined') (function () {
       if (num(val('p_amount')) <= 0) return toast('Enter an amount');
       await onlineWrite('addPayment', { debtId: S.open.debtId, kind: S.open.kind, amount: val('p_amount'), note: val('p_note'), account: val('p_account'), date: today() }, 'Saved'); return;
     }
+    if (a === 'gobooks') { S.tab = 'books'; S.books.sub = v; S.books.edit = ''; render(); window.scrollTo(0, 0); return; }
     if (a === 'bsub') { S.books.sub = v; S.books.edit = ''; render(); window.scrollTo(0, 0); return; }
     if (a === 'rep') { S.books.rep = v; return render(); }
     if (a === 'ledger') { S.books.acct = el.dataset.k; S.books.sub = 'journal'; render(); window.scrollTo(0, 0); return; }
